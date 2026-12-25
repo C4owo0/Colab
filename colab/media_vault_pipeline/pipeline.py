@@ -477,6 +477,7 @@ class MediaVaultPipeline:
                         item,
                         existing_cp=prev_cp,
                         temp_root=extract_work_dir if use_staging else self.cfg.work_dir,
+                        file_job_key=file_job_key,
                     )
                     self.db.complete_job(file_job_key, checkpoint=res_cp)
                     counts["ingested"] += 1
@@ -587,6 +588,7 @@ class MediaVaultPipeline:
         item: ExtractedItem,
         existing_cp: dict[str, Any] | None = None,
         temp_root: Path | None = None,
+        file_job_key: str = "",
     ) -> dict[str, Any]:
         cp = existing_cp or {}
         media_id = str(cp.get("media_id") or uuid.uuid4())
@@ -630,7 +632,8 @@ class MediaVaultPipeline:
                 drive_folder = f"/Library/{spec.collection}/{rel_parent}"
                 drive_path = f"/Library/{spec.collection}/{rel_parent}/{upload_name}"
 
-            # Reuse existing Drive upload when incrementally backfilling previews/AI (P1 -> P2 -> P4).
+            # Reuse existing Drive upload when incrementally backfilling previews/AI (P1 -> P2 -> P4)
+            # OR resuming after a mid-file AI crash.
             drive_file_id = str(cp.get("drive_file_id") or "")
             if not drive_file_id:
                 effective_dt = info.meta_creation_time or item.mtime.dt_utc
@@ -648,12 +651,14 @@ class MediaVaultPipeline:
                         "tz_known": str(item.mtime.tz_known).lower(),
                     },
                 )
+                if file_job_key and callable(getattr(self.db, "update_checkpoint", None)):
+                    self.db.update_checkpoint(file_job_key, {"media_id": media_id, "drive_file_id": drive_file_id})
 
             # Stage 7: Previews -> Cloudflare R2 (private bucket, key `media/<id>/...`)
-            r2_thumb_key = ""
-            r2_preview_key = ""
-            r2_sprite_key = ""
-            r2_sprite_vtt_key = ""
+            r2_thumb_key = str(cp.get("r2_thumb_key") or "")
+            r2_preview_key = str(cp.get("r2_preview_key") or "")
+            r2_sprite_key = str(cp.get("r2_sprite_key") or "")
+            r2_sprite_vtt_key = str(cp.get("r2_sprite_vtt_key") or "")
             prev_dir = temp_work / "previews"
             has_previews = bool(cp.get("has_previews"))
 
@@ -675,6 +680,17 @@ class MediaVaultPipeline:
                     if arts.sprite_vtt_path and arts.sprite_vtt_path.exists():
                         r2_sprite_vtt_key = self.r2.upload_file(arts.sprite_vtt_path, make_r2_key(media_id, "sprite.vtt"))
                 has_previews = True
+                if file_job_key and callable(getattr(self.db, "update_checkpoint", None)):
+                    self.db.update_checkpoint(
+                        file_job_key,
+                        {
+                            "has_previews": True,
+                            "r2_thumb_key": r2_thumb_key,
+                            "r2_preview_key": r2_preview_key,
+                            "r2_sprite_key": r2_sprite_key,
+                            "r2_sprite_vtt_key": r2_sprite_vtt_key,
+                        },
+                    )
 
             # Stage 6: AI analysis (scene detect, WD EVA02 tagger, captioning, bge-m3 + SigLIP embeddings)
             media_tags: list[dict[str, Any]] = []

@@ -53,16 +53,16 @@ def aggregate_scene_captions(scene_captions: list[str], max_chars: int = 1200) -
 class SceneCaptioner:
     """
     Pluggable local VLM captioner for Colab GPU:
-      - backend='qwen2.5-vl'    : unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit (~5.8GB pre-quantized 4-bit, fast load)
-      - backend='qwen2.5-vl-3b' : unsloth/Qwen2.5-VL-3B-Instruct-bnb-4bit (~2.5GB pre-quantized 4-bit, fastest)
-      - backend='joycaption'    : JoyCaption (4-bit quantized NF4 for T4 16GB)
+      - backend='qwen2.5-vl-3b' : Qwen/Qwen2.5-VL-3B-Instruct in native bf16/fp16 (~6.2GB VRAM, NO bitsandbytes, fastest & rock-solid)
+      - backend='qwen2.5-vl'    : Qwen/Qwen2.5-VL-7B-Instruct (native bf16 on >=22GB GPU like L4/A100; 4-bit NF4 skipping visual on T4)
+      - backend='joycaption'    : JoyCaption (4-bit NF4 skipping vision_tower on GPU 0)
     """
 
     def __init__(
         self,
-        backend: str = "qwen2.5-vl",
-        qwen_model_id: str = "unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit",
-        qwen3b_model_id: str = "unsloth/Qwen2.5-VL-3B-Instruct-bnb-4bit",
+        backend: str = "qwen2.5-vl-3b",
+        qwen_model_id: str = "Qwen/Qwen2.5-VL-7B-Instruct",
+        qwen3b_model_id: str = "Qwen/Qwen2.5-VL-3B-Instruct",
         joycaption_model_id: str = "fancyfeast/llama-joycaption-alpha-two-hf-llava",
     ):
         self.backend = backend.lower().strip()
@@ -72,10 +72,25 @@ class SceneCaptioner:
         self._model = None
         self._processor = None
 
+    @staticmethod
+    def _gpu_info():
+        import torch
+
+        if not torch.cuda.is_available():
+            return False, 0, torch.float32
+        props = torch.cuda.get_device_properties(0)
+        vram_bytes = int(getattr(props, "total_memory", 0))
+        bf16_ok = bool(getattr(torch.cuda, "is_bf16_supported", lambda: False)())
+        dtype = torch.bfloat16 if bf16_ok else torch.float16
+        return True, vram_bytes, dtype
+
     def load(self) -> None:
         if self._model is not None:
             return
         import torch
+
+        has_cuda, vram_bytes, native_dtype = self._gpu_info()
+        device_map = {"": 0} if has_cuda else "cpu"
 
         if self.backend == "joycaption":
             from transformers import AutoProcessor, BitsAndBytesConfig, LlavaForConditionalGeneration
@@ -83,51 +98,65 @@ class SceneCaptioner:
             bnb = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.float16,
+                bnb_4bit_compute_dtype=native_dtype,
                 bnb_4bit_use_double_quant=True,
+                llm_int8_skip_modules=["vision_tower", "multi_modal_projector", "lm_head"],
             )
+            logger.info("[ai] Loading JoyCaption %s (4-bit NF4, vision skipped)...", self.joycaption_model_id)
             self._processor = AutoProcessor.from_pretrained(self.joycaption_model_id)
             self._model = LlavaForConditionalGeneration.from_pretrained(
                 self.joycaption_model_id,
                 quantization_config=bnb,
-                device_map="auto",
+                device_map=device_map,
             )
             self._model.eval()
             return
 
-        # Pre-quantized 4-bit Qwen2.5-VL loads directly without downloading 16GB fp16 or re-quantizing on the fly.
         from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
 
         is_3b = self.backend in ("qwen2.5-vl-3b", "qwen3b", "3b")
-        primary_id = self.qwen3b_model_id if is_3b else self.qwen_model_id
-        fallback_id = "Qwen/Qwen2.5-VL-3B-Instruct" if is_3b else "Qwen/Qwen2.5-VL-7B-Instruct"
-
-        try:
-            logger.info("[ai] Loading captioner %s...", primary_id)
-            self._processor = AutoProcessor.from_pretrained(primary_id)
+        if is_3b:
+            # Qwen2.5-VL-3B-Instruct fits natively in ~6.2GB bf16/fp16 -> zero bitsandbytes issues & 2-3x faster!
+            logger.info("[ai] Loading %s in native %s (no 4-bit quantization)...", self.qwen3b_model_id, native_dtype)
+            self._processor = AutoProcessor.from_pretrained(self.qwen3b_model_id)
             self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-                primary_id,
-                torch_dtype="auto",
-                device_map="auto",
+                self.qwen3b_model_id,
+                torch_dtype=native_dtype,
+                device_map=device_map,
             )
             self._model.eval()
-        except Exception as exc:
-            if primary_id == fallback_id:
-                raise
-            logger.warning("Primary captioner %s load failed (%s); falling back to 4-bit NF4 %s", primary_id, exc, fallback_id)
+            return
+
+        # 7B Qwen2.5-VL path: avoid unsloth pre-quantized visual Linear4bit bug.
+        model_id = self.qwen_model_id
+        if "bnb-4bit" in model_id.lower() or "awq" in model_id.lower():
+            model_id = "Qwen/Qwen2.5-VL-7B-Instruct"
+
+        self._processor = AutoProcessor.from_pretrained(model_id)
+        if has_cuda and vram_bytes >= 22 * (1024**3):
+            # L4 (24GB) / A100: run 7B natively in bf16 (~15.5GB VRAM), completely avoiding bitsandbytes!
+            logger.info("[ai] Loading %s in native %s on %.1fGB GPU...", model_id, native_dtype, vram_bytes / (1024**3))
+            self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                model_id,
+                torch_dtype=native_dtype,
+                device_map=device_map,
+            )
+        else:
+            # T4 (16GB): 4-bit NF4 strictly on cuda:0, explicitly skipping `visual` so Linear4bit never wraps vision qkv.
+            logger.info("[ai] Loading %s in 4-bit NF4 (visual skipped, cuda:0)...", model_id)
             bnb = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.float16,
+                bnb_4bit_compute_dtype=native_dtype,
                 bnb_4bit_use_double_quant=True,
+                llm_int8_skip_modules=["visual", "lm_head"],
             )
-            self._processor = AutoProcessor.from_pretrained(fallback_id)
             self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-                fallback_id,
+                model_id,
                 quantization_config=bnb,
-                device_map="auto",
+                device_map=device_map,
             )
-            self._model.eval()
+        self._model.eval()
 
     def unload(self) -> None:
         self._model = None

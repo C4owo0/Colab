@@ -96,8 +96,8 @@ class PipelineConfig:
     wd_auto_threshold: float = 0.45
     wd_pending_threshold: float = 0.25
     wd_character_threshold: float = 0.65
-    caption_backend: str = "qwen2.5-vl"  # "qwen2.5-vl", "qwen2.5-vl-3b", or "joycaption"
-    qwen_model_id: str = "unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit"
+    caption_backend: str = "qwen2.5-vl-3b"  # "qwen2.5-vl-3b" (fastest native fp16/bf16), "qwen2.5-vl" (7B), or "joycaption"
+    qwen_model_id: str = "Qwen/Qwen2.5-VL-7B-Instruct"
     joycaption_model_id: str = "fancyfeast/llama-joycaption-alpha-two-hf-llava"
     bge_model_id: str = "BAAI/bge-m3"
     siglip_model_id: str = "google/siglip-so400m-patch14-384"
@@ -125,7 +125,7 @@ class PipelineConfig:
             work_dir=Path(os.getenv("COLAB_WORK_DIR", "/content/mediavault_work")),
             staging_threshold_gb=float(os.getenv("COLAB_STAGING_THRESHOLD_GB", "150")),
             low_vram=os.getenv("COLAB_LOW_VRAM", "auto").strip().lower(),
-            caption_backend=os.getenv("COLAB_CAPTION_MODEL", "qwen2.5-vl").strip().lower(),
+            caption_backend=os.getenv("COLAB_CAPTION_MODEL", "qwen2.5-vl-3b").strip().lower(),
             wd_auto_threshold=float(os.getenv("COLAB_WD_AUTO_THRESHOLD", "0.45")),
             wd_pending_threshold=float(os.getenv("COLAB_WD_PENDING_THRESHOLD", "0.25")),
             min_scene_sec=float(os.getenv("COLAB_MIN_SCENE_SEC", "3.0")),
