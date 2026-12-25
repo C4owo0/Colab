@@ -952,3 +952,30 @@ def test_multipart_mid_collection_staging_relocation_and_no_headroom_double_coun
 
     j1 = pipe.db.get_job(make_job_key("Split Pack", "download", "https://mega.nz/file/part1"))
     assert j1["checkpoint"]["local_paths"] == [str(staging_dir / "downloads" / "split-pack" / "splitpack.7z.001")]
+
+
+def test_run_aria2c_streams_live_download_speed(monkeypatch, tmp_path: Path, caplog):
+    import io
+    from media_vault_pipeline.downloaders.base import run_aria2c
+
+    dest = tmp_path / "dl"
+    dest.mkdir()
+
+    class _FakePopen:
+        def __init__(self, cmd, **kwargs):
+            (dest / "pack.zip").write_bytes(b"0" * 4096)
+            self.stdout = io.StringIO("[#1a2b3c 120MiB/1.0GiB(12%) CN:8 DL:85.4MiB ETA:10s]\r\nDownload complete.\n")
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr("media_vault_pipeline.downloaders.base.shutil.which", lambda _n: "/usr/bin/aria2c")
+    monkeypatch.setattr("media_vault_pipeline.downloaders.base.subprocess.Popen", _FakePopen)
+
+    with caplog.at_level("INFO"):
+        out = run_aria2c("https://pixeldrain.com/api/file/abc?download", dest, filename="pack.zip")
+
+    assert out == dest / "pack.zip"
+    msgs = [rec.message for rec in caplog.records]
+    assert any("DL:85.4MiB" in m for m in msgs)
+    assert any("Finished pack.zip" in m and "MB/s" in m for m in msgs)

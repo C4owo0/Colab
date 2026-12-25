@@ -179,7 +179,9 @@ class DriveUploader:
         response = None
         retries = 0
         last_pct = -10
-        size_mb = local_path.stat().st_size / (1024 * 1024)
+        total_bytes = local_path.stat().st_size
+        size_mb = total_bytes / (1024 * 1024)
+        t0 = time.monotonic()
         logger.info("[drive] Uploading %s (%.1f MB) -> %s", filename or local_path.name, size_mb, drive_folder_path)
         while response is None:
             try:
@@ -188,7 +190,16 @@ class DriveUploader:
                 if status is not None:
                     pct = int(status.progress() * 100)
                     if pct >= last_pct + 10 or pct == 100:
-                        logger.info("[drive] %s: %d%%", filename or local_path.name, pct)
+                        elapsed = max(0.01, time.monotonic() - t0)
+                        done_mb = status.resumable_progress / (1024 * 1024)
+                        logger.info(
+                            "[drive] %s: %d%% (%.1f/%.1f MB @ %.1f MB/s)",
+                            filename or local_path.name,
+                            pct,
+                            done_mb,
+                            size_mb,
+                            done_mb / elapsed,
+                        )
                         last_pct = pct
             except Exception as exc:
                 retries += 1
@@ -198,7 +209,15 @@ class DriveUploader:
                 logger.warning("Drive chunk upload retry %d/%d for %s after %s (sleep %ds)", retries, max_retries, local_path.name, exc, sleep_s)
                 time.sleep(sleep_s)
 
-        logger.info("[drive] Uploaded %s (id=%s)", filename or local_path.name, response["id"])
+        elapsed = max(0.01, time.monotonic() - t0)
+        logger.info(
+            "[drive] Uploaded %s (%.1f MB in %.1fs, avg %.1f MB/s, id=%s)",
+            filename or local_path.name,
+            size_mb,
+            elapsed,
+            size_mb / elapsed,
+            response["id"],
+        )
         return response["id"]
 
     def get_storage_quota(self) -> dict[str, Any]:

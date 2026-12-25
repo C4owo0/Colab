@@ -103,6 +103,9 @@ def run_aria2c(
             "--allow-overwrite=true",
             "--retry-wait=3",
             "--max-tries=5",
+            "--summary-interval=2",
+            "--console-log-level=warn",
+            "--show-console-readout=true",
             "--dir",
             str(dest_dir),
         ]
@@ -122,15 +125,54 @@ def run_aria2c(
 
         last_err: Exception | None = None
         t0 = time.monotonic()
-        logger.info("[download] aria2c starting -> %s (%s)", safe_name or url, dest_dir)
+        label = safe_name or url
+        logger.info("[download] aria2c starting -> %s (%s)", label, dest_dir)
         for attempt in range(1, max_retries + 1):
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-                if proc.returncode == 0:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                tail_lines: list[str] = []
+                last_log_t = 0.0
+                if proc.stdout is not None:
+                    buf = ""
+                    while True:
+                        ch = proc.stdout.read(256)
+                        if not ch:
+                            break
+                        buf += ch
+                        while "\r" in buf or "\n" in buf:
+                            idx_r = buf.find("\r")
+                            idx_n = buf.find("\n")
+                            idxs = [i for i in (idx_r, idx_n) if i != -1]
+                            cut = min(idxs)
+                            line = buf[:cut].strip()
+                            buf = buf[cut + 1 :]
+                            if not line:
+                                continue
+                            tail_lines.append(line)
+                            if len(tail_lines) > 30:
+                                tail_lines.pop(0)
+                            # Stream live speed/progress lines (e.g. `[#abc 120MiB/1GiB(12%) CN:8 DL:85MiB ETA:10s]`)
+                            if ("DL:" in line or "ETA:" in line or "MiB/s" in line or "KiB/s" in line) and (
+                                time.monotonic() - last_log_t >= 2.0
+                            ):
+                                logger.info("[download] %s: %s", label, line)
+                                last_log_t = time.monotonic()
+                    if buf.strip():
+                        tail_lines.append(buf.strip())
+                returncode = proc.wait()
+                if returncode == 0:
                     def _log_done(p: Path) -> Path:
                         elapsed = max(0.01, time.monotonic() - t0)
                         mb = p.stat().st_size / (1024 * 1024)
-                        logger.info("[download] Finished %s (%.1f MB in %.1fs, %.1f MB/s)", p.name, mb, elapsed, mb / elapsed)
+                        logger.info("[download] Finished %s (%.1f MB in %.1fs, avg %.1f MB/s)", p.name, mb, elapsed, mb / elapsed)
                         return p
 
                     if safe_name:
@@ -156,7 +198,8 @@ def run_aria2c(
                     if candidates:
                         return _log_done(candidates[0])
                     raise RuntimeError("aria2c exited 0 but output file not found")
-                last_err = RuntimeError(f"aria2c exit {proc.returncode}: {proc.stderr[-600:]}")
+                err_tail = "\n".join(tail_lines[-10:])[-600:]
+                last_err = RuntimeError(f"aria2c exit {returncode}: {err_tail}")
             except Exception as exc:
                 last_err = exc
             if attempt < max_retries:
@@ -197,10 +240,45 @@ def _requests_resumable_download(
                         out_path = dest_dir / resolved_name
                         filename = resolved_name
                 mode = "ab" if resp.status_code == 206 and existing > 0 else "wb"
+                cl_raw = resp.headers.get("Content-Length")
+                rem_total = int(cl_raw) if (cl_raw and cl_raw.isdigit()) else 0
+                total_bytes = (existing + rem_total) if (mode == "ab" and rem_total) else rem_total
+                written = existing if mode == "ab" else 0
+                t_start = time.monotonic()
+                t_last = t_start
+                bytes_last = written
                 with out_path.open(mode) as f:
                     for chunk in resp.iter_content(chunk_size=1024 * 1024):
                         if chunk:
                             f.write(chunk)
+                            written += len(chunk)
+                            now = time.monotonic()
+                            if now - t_last >= 2.0:
+                                inst_mb_s = (written - bytes_last) / (1024 * 1024) / max(0.01, now - t_last)
+                                if total_bytes > 0:
+                                    pct = written / total_bytes * 100.0
+                                    eta = (total_bytes - written) / max(1.0, inst_mb_s * 1024 * 1024)
+                                    logger.info(
+                                        "[download] %s: %.1f/%.1f MB (%.1f%%) @ %.1f MB/s (ETA %.0fs)",
+                                        out_path.name,
+                                        written / (1024 * 1024),
+                                        total_bytes / (1024 * 1024),
+                                        pct,
+                                        inst_mb_s,
+                                        eta,
+                                    )
+                                else:
+                                    logger.info("[download] %s: %.1f MB @ %.1f MB/s", out_path.name, written / (1024 * 1024), inst_mb_s)
+                                t_last = now
+                                bytes_last = written
+                elapsed = max(0.01, time.monotonic() - t_start)
+                logger.info(
+                    "[download] Finished %s (%.1f MB in %.1fs, avg %.1f MB/s)",
+                    out_path.name,
+                    written / (1024 * 1024),
+                    elapsed,
+                    written / (1024 * 1024) / elapsed,
+                )
             return out_path
         except Exception as exc:
             last_err = exc
