@@ -121,14 +121,22 @@ def run_aria2c(
         }
 
         last_err: Exception | None = None
+        t0 = time.monotonic()
+        logger.info("[download] aria2c starting -> %s (%s)", safe_name or url, dest_dir)
         for attempt in range(1, max_retries + 1):
             try:
                 proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
                 if proc.returncode == 0:
+                    def _log_done(p: Path) -> Path:
+                        elapsed = max(0.01, time.monotonic() - t0)
+                        mb = p.stat().st_size / (1024 * 1024)
+                        logger.info("[download] Finished %s (%.1f MB in %.1fs, %.1f MB/s)", p.name, mb, elapsed, mb / elapsed)
+                        return p
+
                     if safe_name:
                         out = dest_dir / safe_name
                         if out.exists():
-                            return out
+                            return _log_done(out)
                     # Prefer newly created or updated files compared to pre-run snapshot.
                     changed = [
                         p
@@ -139,14 +147,14 @@ def run_aria2c(
                     ]
                     if changed:
                         changed.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
-                        return changed[0]
+                        return _log_done(changed[0])
                     candidates = sorted(
                         (p for p in dest_dir.iterdir() if p.is_file() and not p.name.endswith(".aria2")),
                         key=lambda p: p.stat().st_mtime_ns,
                         reverse=True,
                     )
                     if candidates:
-                        return candidates[0]
+                        return _log_done(candidates[0])
                     raise RuntimeError("aria2c exited 0 but output file not found")
                 last_err = RuntimeError(f"aria2c exit {proc.returncode}: {proc.stderr[-600:]}")
             except Exception as exc:

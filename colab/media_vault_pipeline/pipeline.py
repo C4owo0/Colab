@@ -439,12 +439,14 @@ class MediaVaultPipeline:
             extract_work_dir.mkdir(parents=True, exist_ok=True)
 
             group_failed = 0
+            item_num = 0
             for item in iter_extract_group(
                 group,
                 work_dir=extract_work_dir,
                 link_password=spec.password,
                 common_passwords=common_passwords,
             ):
+                item_num += 1
                 # Scope job key by archive entry filename so identical paths in separate archives are never deduplicated away.
                 file_job_key = make_job_key(spec.collection, "ingest_file", f"{group.entry_file.name}::{item.path_in_archive}")
                 try:
@@ -457,9 +459,11 @@ class MediaVaultPipeline:
                         previews_ok = (not need_previews) or bool(prev_cp.get("has_previews"))
                         ai_ok = (not need_ai) or bool(prev_cp.get("has_ai"))
                         if previews_ok and ai_ok:
+                            logger.info("[#%d skip] %s (already committed)", item_num, item.path_in_archive)
                             counts["skipped"] += 1
                             continue
 
+                    logger.info("[#%d ingest] %s (%s)", item_num, item.path_in_archive, group.entry_file.name)
                     self.db.start_job(
                         file_job_key,
                         stage="ingest_file",
@@ -476,6 +480,13 @@ class MediaVaultPipeline:
                     )
                     self.db.complete_job(file_job_key, checkpoint=res_cp)
                     counts["ingested"] += 1
+                    logger.info(
+                        "[#%d done] %s (previews=%s, ai=%s)",
+                        item_num,
+                        item.path_in_archive,
+                        res_cp.get("has_previews"),
+                        res_cp.get("has_ai"),
+                    )
                 except Exception as exc:
                     self.db.fail_job(file_job_key, str(exc))
                     logger.exception("Failed to ingest %s", item.path_in_archive)

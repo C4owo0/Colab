@@ -178,10 +178,18 @@ class DriveUploader:
 
         response = None
         retries = 0
+        last_pct = -10
+        size_mb = local_path.stat().st_size / (1024 * 1024)
+        logger.info("[drive] Uploading %s (%.1f MB) -> %s", filename or local_path.name, size_mb, drive_folder_path)
         while response is None:
             try:
-                _status, response = request.next_chunk()
+                status, response = request.next_chunk()
                 retries = 0
+                if status is not None:
+                    pct = int(status.progress() * 100)
+                    if pct >= last_pct + 10 or pct == 100:
+                        logger.info("[drive] %s: %d%%", filename or local_path.name, pct)
+                        last_pct = pct
             except Exception as exc:
                 retries += 1
                 if retries > max_retries:
@@ -190,6 +198,7 @@ class DriveUploader:
                 logger.warning("Drive chunk upload retry %d/%d for %s after %s (sleep %ds)", retries, max_retries, local_path.name, exc, sleep_s)
                 time.sleep(sleep_s)
 
+        logger.info("[drive] Uploaded %s (id=%s)", filename or local_path.name, response["id"])
         return response["id"]
 
     def get_storage_quota(self) -> dict[str, Any]:
