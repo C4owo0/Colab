@@ -2,12 +2,14 @@
 .env
 *.local
 token.json
+*token*.json
 credentials.json
 client_secret*.json
 
 # Build outputs
 bin/
 dist/
+vault-server.exe
 backend/vault-server.exe
 backend/internal/webui/dist/*
 !backend/internal/webui/dist/.gitkeep
