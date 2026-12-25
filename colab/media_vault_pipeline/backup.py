@@ -14,13 +14,29 @@ from .storage import DriveUploader
 logger = logging.getLogger(__name__)
 
 
+def _find_pg_dump() -> str | None:
+    """Prefers the newest installed PostgreSQL client binary (e.g. /usr/lib/postgresql/18/bin/pg_dump for Neon PG 18)."""
+    pg_root = Path("/usr/lib/postgresql")
+    if pg_root.is_dir():
+        candidates: list[tuple[int, Path]] = []
+        for entry in pg_root.iterdir():
+            if entry.is_dir() and entry.name.isdigit():
+                bin_path = entry / "bin" / "pg_dump"
+                if bin_path.is_file():
+                    candidates.append((int(entry.name), bin_path))
+        if candidates:
+            candidates.sort(key=lambda x: x[0], reverse=True)
+            return str(candidates[0][1])
+    return shutil.which("pg_dump")
+
+
 def run_backup_and_quota_check(cfg: PipelineConfig) -> dict:
-    """P6 operational utility: dumps Heroku Postgres -> gzip -> uploads to Drive `/Backups/` + checks Drive quota."""
+    """P6 operational utility: dumps Postgres -> gzip -> uploads to Drive `/Backups/` + checks Drive quota."""
     if not cfg.database_url:
         raise ValueError("DATABASE_URL is required")
-    pg_dump = shutil.which("pg_dump")
+    pg_dump = _find_pg_dump()
     if not pg_dump:
-        raise RuntimeError("pg_dump is not installed (apt-get install -y postgresql-client)")
+        raise RuntimeError("pg_dump is not installed (install postgresql-client-18)")
 
     drive = DriveUploader(token_json=cfg.google_token_json, token_file=cfg.google_token_file)
     quota = drive.get_storage_quota()
