@@ -53,18 +53,21 @@ def aggregate_scene_captions(scene_captions: list[str], max_chars: int = 1200) -
 class SceneCaptioner:
     """
     Pluggable local VLM captioner for Colab GPU:
-      - backend='qwen2.5-vl' : Qwen/Qwen2.5-VL-7B-Instruct-AWQ
-      - backend='joycaption' : JoyCaption (4-bit quantized NF4 for T4 16GB)
+      - backend='qwen2.5-vl'    : unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit (~5.8GB pre-quantized 4-bit, fast load)
+      - backend='qwen2.5-vl-3b' : unsloth/Qwen2.5-VL-3B-Instruct-bnb-4bit (~2.5GB pre-quantized 4-bit, fastest)
+      - backend='joycaption'    : JoyCaption (4-bit quantized NF4 for T4 16GB)
     """
 
     def __init__(
         self,
         backend: str = "qwen2.5-vl",
-        qwen_model_id: str = "Qwen/Qwen2.5-VL-7B-Instruct-AWQ",
+        qwen_model_id: str = "unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit",
+        qwen3b_model_id: str = "unsloth/Qwen2.5-VL-3B-Instruct-bnb-4bit",
         joycaption_model_id: str = "fancyfeast/llama-joycaption-alpha-two-hf-llava",
     ):
         self.backend = backend.lower().strip()
         self.qwen_model_id = qwen_model_id
+        self.qwen3b_model_id = qwen3b_model_id
         self.joycaption_model_id = joycaption_model_id
         self._model = None
         self._processor = None
@@ -92,22 +95,26 @@ class SceneCaptioner:
             self._model.eval()
             return
 
-        # Default: Qwen2.5-VL-7B-Instruct-AWQ (or automatic 4-bit BnB fallback if autoawq is unavailable on Colab)
+        # Pre-quantized 4-bit Qwen2.5-VL loads directly without downloading 16GB fp16 or re-quantizing on the fly.
         from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
 
+        is_3b = self.backend in ("qwen2.5-vl-3b", "qwen3b", "3b")
+        primary_id = self.qwen3b_model_id if is_3b else self.qwen_model_id
+        fallback_id = "Qwen/Qwen2.5-VL-3B-Instruct" if is_3b else "Qwen/Qwen2.5-VL-7B-Instruct"
+
         try:
-            self._processor = AutoProcessor.from_pretrained(self.qwen_model_id)
+            logger.info("[ai] Loading captioner %s...", primary_id)
+            self._processor = AutoProcessor.from_pretrained(primary_id)
             self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-                self.qwen_model_id,
+                primary_id,
                 torch_dtype="auto",
                 device_map="auto",
             )
             self._model.eval()
         except Exception as exc:
-            if "awq" not in self.qwen_model_id.lower():
+            if primary_id == fallback_id:
                 raise
-            fallback_id = "Qwen/Qwen2.5-VL-7B-Instruct"
-            logger.warning("AWQ load failed (%s); falling back to 4-bit NF4 %s", exc, fallback_id)
+            logger.warning("Primary captioner %s load failed (%s); falling back to 4-bit NF4 %s", primary_id, exc, fallback_id)
             bnb = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",

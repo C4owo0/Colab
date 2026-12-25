@@ -27,6 +27,7 @@ ai = [
     "bitsandbytes>=0.43",
     "sentencepiece>=0.2",
     "huggingface-hub>=0.25",
+    "hf_transfer>=0.1.8",
     "scenedetect[opencv]>=0.6.4",
     "onnxruntime-gpu>=1.19",
     "FlagEmbedding>=1.2.11",

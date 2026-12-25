@@ -96,8 +96,8 @@ class PipelineConfig:
     wd_auto_threshold: float = 0.45
     wd_pending_threshold: float = 0.25
     wd_character_threshold: float = 0.65
-    caption_backend: str = "qwen2.5-vl"  # "qwen2.5-vl" or "joycaption"
-    qwen_model_id: str = "Qwen/Qwen2.5-VL-7B-Instruct-AWQ"
+    caption_backend: str = "qwen2.5-vl"  # "qwen2.5-vl", "qwen2.5-vl-3b", or "joycaption"
+    qwen_model_id: str = "unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit"
     joycaption_model_id: str = "fancyfeast/llama-joycaption-alpha-two-hf-llava"
     bge_model_id: str = "BAAI/bge-m3"
     siglip_model_id: str = "google/siglip-so400m-patch14-384"
