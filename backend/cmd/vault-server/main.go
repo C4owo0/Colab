@@ -129,53 +129,65 @@ func runServe(args []string) {
 		mCnt, tCnt, pCnt, cCnt, _ := libCache.Stats()
 		log.Printf("[startup] RAM cache loaded: %d media, %d tags (%d pending), %d collections (mode=%s)", mCnt, tCnt, pCnt, cCnt, repo.Mode())
 
-		// Live cache sync via Postgres LISTEN/NOTIFY (debounced) + periodic fallback poll.
+		// Live cache sync via Postgres LISTEN/NOTIFY (debounced) + optional periodic poll.
+		// On Neon Postgres Free, both default to disabled so compute scales to zero after 5 min idle.
 		triggerCh := make(chan struct{}, 1)
-		go repo.ListenChanges(ctx, func(_ string) {
-			select {
-			case triggerCh <- struct{}{}:
-			default:
-			}
-		})
-		go func() {
-			ticker := time.NewTicker(time.Duration(cfg.CachePollSec) * time.Second)
-			defer ticker.Stop()
-			var debounceTimer *time.Timer
-			var debounceCh <-chan time.Time
-			for {
+		if cfg.DisablePGListen {
+			log.Printf("[startup] Postgres LISTEN/NOTIFY disabled (scale-to-zero friendly; use Sync button or POST /api/cache/refresh after Colab runs)")
+		} else {
+			go repo.ListenChanges(ctx, func(_ string) {
 				select {
-				case <-ctx.Done():
-					if debounceTimer != nil {
-						debounceTimer.Stop()
-					}
-					return
-				case <-triggerCh:
-					// Coalesce burst DB triggers into a single cache reload after 300ms quiet window.
-					if debounceTimer == nil {
-						debounceTimer = time.NewTimer(300 * time.Millisecond)
-						debounceCh = debounceTimer.C
-					} else {
-						if !debounceTimer.Stop() {
-							select {
-							case <-debounceTimer.C:
-							default:
-							}
+				case triggerCh <- struct{}{}:
+				default:
+				}
+			})
+		}
+		if !cfg.DisablePGListen || cfg.CachePollSec > 0 {
+			go func() {
+				var ticker *time.Ticker
+				var tickCh <-chan time.Time
+				if cfg.CachePollSec > 0 {
+					ticker = time.NewTicker(time.Duration(cfg.CachePollSec) * time.Second)
+					tickCh = ticker.C
+					defer ticker.Stop()
+				}
+				var debounceTimer *time.Timer
+				var debounceCh <-chan time.Time
+				for {
+					select {
+					case <-ctx.Done():
+						if debounceTimer != nil {
+							debounceTimer.Stop()
 						}
-						debounceTimer.Reset(300 * time.Millisecond)
-					}
-				case <-debounceCh:
-					debounceCh = nil
-					debounceTimer = nil
-					if err := srv.ReloadCache(ctx); err != nil && ctx.Err() == nil {
-						log.Printf("[cache] notify reload error: %v", err)
-					}
-				case <-ticker.C:
-					if err := srv.ReloadCache(ctx); err != nil && ctx.Err() == nil {
-						log.Printf("[cache] poll reload error: %v", err)
+						return
+					case <-triggerCh:
+						// Coalesce burst DB triggers into a single cache reload after 300ms quiet window.
+						if debounceTimer == nil {
+							debounceTimer = time.NewTimer(300 * time.Millisecond)
+							debounceCh = debounceTimer.C
+						} else {
+							if !debounceTimer.Stop() {
+								select {
+								case <-debounceTimer.C:
+								default:
+								}
+							}
+							debounceTimer.Reset(300 * time.Millisecond)
+						}
+					case <-debounceCh:
+						debounceCh = nil
+						debounceTimer = nil
+						if err := srv.ReloadCache(ctx); err != nil && ctx.Err() == nil {
+							log.Printf("[cache] notify reload error: %v", err)
+						}
+					case <-tickCh:
+						if err := srv.ReloadCache(ctx); err != nil && ctx.Err() == nil {
+							log.Printf("[cache] poll reload error: %v", err)
+						}
 					}
 				}
-			}
-		}()
+			}()
+		}
 
 		httpSrv := &http.Server{
 			Addr:              cfg.ListenAddr,

@@ -9,12 +9,25 @@
 	let { children } = $props();
 	let status = $state<SystemStatus | null>(null);
 	let globalSearch = $state('');
+	let syncing = $state(false);
 
 	async function loadStatus() {
 		try {
 			status = await api.getSystemStatus();
 		} catch {
 			// backend may be restarting
+		}
+	}
+
+	async function syncCache() {
+		if (syncing) return;
+		syncing = true;
+		try {
+			await api.refreshCache();
+			await loadStatus();
+			window.location.reload();
+		} catch {
+			syncing = false;
 		}
 	}
 
@@ -89,6 +102,15 @@
 					</span>
 				{/if}
 				<span class="stat-text">{status.media_count.toLocaleString()} items</span>
+				<button
+					type="button"
+					class="btn btn-sm"
+					onclick={syncCache}
+					disabled={syncing}
+					title="Reload metadata cache from Postgres (use after Colab ingestion)"
+				>
+					{syncing ? 'Syncing...' : 'Sync'}
+				</button>
 			{/if}
 		</div>
 	</header>

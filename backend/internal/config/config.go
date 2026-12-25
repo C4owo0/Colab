@@ -10,9 +10,10 @@ import (
 
 // Config holds all runtime settings for the local Media Vault Go service.
 type Config struct {
-	ListenAddr   string
-	DemoMode     bool
-	CachePollSec int
+	ListenAddr      string
+	DemoMode        bool
+	CachePollSec    int
+	DisablePGListen bool
 
 	DatabaseURL string
 
@@ -52,9 +53,25 @@ func Load(envPath string) Config {
 		ttlSec = 604800
 	}
 
-	pollSec := getEnvInt("CACHE_POLL_SEC", 60)
-	if pollSec < 5 {
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	isNeon := strings.Contains(strings.ToLower(dbURL), ".neon.tech")
+
+	// On Neon Postgres Free, default to scale-to-zero friendly settings (no persistent LISTEN or 60s poll)
+	// unless explicitly overridden via env vars.
+	defaultPoll := 60
+	if isNeon {
+		defaultPoll = 0
+	}
+	pollSec := getEnvInt("CACHE_POLL_SEC", defaultPoll)
+	if pollSec < 0 {
+		pollSec = 0
+	} else if pollSec > 0 && pollSec < 5 {
 		pollSec = 5
+	}
+
+	disableListen := isNeon
+	if rawListen := strings.ToLower(strings.TrimSpace(os.Getenv("DISABLE_PG_LISTEN"))); rawListen != "" && rawListen != "auto" {
+		disableListen = getEnvBool("DISABLE_PG_LISTEN", isNeon)
 	}
 
 	accountID := strings.TrimSpace(os.Getenv("R2_ACCOUNT_ID"))
@@ -67,7 +84,8 @@ func Load(envPath string) Config {
 		ListenAddr:         getEnv("LISTEN_ADDR", "127.0.0.1:8787"),
 		DemoMode:           getEnvBool("DEMO_MODE", false),
 		CachePollSec:       pollSec,
-		DatabaseURL:        strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		DisablePGListen:    disableListen,
+		DatabaseURL:        dbURL,
 		GoogleClientID:     strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
 		GoogleClientSecret: strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
 		GoogleTokenTarget:  getEnv("GOOGLE_TOKEN_TARGET", "MediaVault/GoogleDriveOAuth"),

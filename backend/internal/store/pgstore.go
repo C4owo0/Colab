@@ -29,9 +29,9 @@ func NewPGStore(ctx context.Context, connStr string) (*PGStore, error) {
 		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
 	}
 	cfg.MaxConns = 12
-	cfg.MinConns = 1
+	cfg.MinConns = 0
 	cfg.MaxConnLifetime = 30 * time.Minute
-	cfg.MaxConnIdleTime = 5 * time.Minute
+	cfg.MaxConnIdleTime = 2 * time.Minute
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

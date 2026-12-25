@@ -28,14 +28,17 @@ Steps:
    - This saves the refresh token encrypted in **Windows Credential Manager** (`MediaVault/GoogleDriveOAuth`).
    - Copy the contents of `colab_token.json` into a Google Colab Secret named `GOOGLE_TOKEN_JSON`, then delete `colab_token.json` from local disk.
 
-### 2. Heroku Postgres + `pgvector` (GitHub Student Pack)
-1. Provision **Heroku Postgres Essential-1 (10 GB)** on your Heroku app (fits within the $13/mo Student Pack credit and supports `pgvector` `halfvec`).
-2. Copy the `DATABASE_URL` (`postgres://...`) into `.env` (make sure `?sslmode=require` is present) AND into Google Colab Secret `DATABASE_URL`.
-3. Apply the schema migration from Windows:
+### 2. Neon Postgres + `pgvector` (Free Tier, Singapore — no credit card required)
+1. Create a free account at [neon.tech](https://neon.tech) and create a project in **AWS Asia Pacific (Singapore)** (`ap-southeast-1`) for low latency (~40 ms from Vietnam).
+2. In the Neon dashboard **Connection Details**, **uncheck "Connection pooling"** to copy the **Direct** connection string (`postgresql://user:pass@ep-xxxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`).
+3. Paste `DATABASE_URL` into your local `.env` AND into `/MyDrive/MediaVaultConfig/.env` on Google Drive for Colab.
+4. Apply the schema migration from Windows:
    ```powershell
    .\vault-server.exe migrate -dir db/migrations
    ```
-   This enables `vector` (`pgvector`), `pg_trgm`, `pgcrypto`, creates all tables, HNSW `halfvec` indexes, GIN `tsvector` indexes, and `LISTEN/NOTIFY` triggers.
+   This enables `vector` (`pgvector`), `pg_trgm`, `pgcrypto`, creates all tables, HNSW `halfvec` indexes, GIN `tsvector` indexes, and triggers.
+5. **Automatic Scale-to-Zero on Neon Free:** When `DATABASE_URL` points to `*.neon.tech`, `vault-server.exe` automatically disables background `LISTEN/NOTIFY` and 60s polling (`DISABLE_PG_LISTEN=auto`, `CACHE_POLL_SEC=0`, `MinConns=0`) so Neon sleeps after 5 minutes of inactivity and stays comfortably within the 100 CU-hours/month free tier. After ingesting new collections on Colab, click the **Sync** button in the top bar to reload the RAM cache.
+6. *(Optional future upgrade)* When your metadata + vectors exceed 512 MB, run `vault-server.exe backup` (or `pg_dump`) and restore straight into Heroku Postgres Essential-1, Azure Postgres, DigitalOcean Managed Postgres, or Neon Launch — zero code changes required.
 
 ### 3. Cloudflare R2 (Private Bucket)
 1. Create a private R2 bucket (e.g. `media-vault-previews`) — do **not** attach a public domain or public access policy.
